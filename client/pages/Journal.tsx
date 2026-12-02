@@ -458,7 +458,7 @@ export function StudyLogPage({ lang, tasks, status, phoneOnly }: { lang?: "fr" |
               ) : null}
               <textarea className="studylog-textarea" rows={14}
                 placeholder={"What clicked today? What are you still unsure about?"} aria-label={"What did you learn today?"}
-                value={text} onChange={(e) => setText(e.target.value)} maxLength={4000} />
+                value={text} onChange={(e) => setText(e.target.value)} />
               <div className="studylog-actions">
                 <button type="button" className="btn primary" disabled={saving || !text.trim()} onClick={() => void save()}>
                   {saving ? "Saving…" : "Save & make flashcards"}
