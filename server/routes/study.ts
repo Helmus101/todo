@@ -273,7 +273,7 @@ export function registerStudyRoutes(app: express.Express): void {
 
   app.post("/api/studylog/day", requireAuth, rateLimit(20, 60_000), ah(async (req, res) => {
     const date = String(req.body?.date || "");
-    const text = String(req.body?.text || "").trim().slice(0, 4000);
+    const text = String(req.body?.text || "").trim();
     if (!DATE_RE.test(date)) { res.status(400).json({ error: "Invalid date." }); return; }
     const list = req.session.tasks || [];
     const anchorKey = `studylog:${date}`;

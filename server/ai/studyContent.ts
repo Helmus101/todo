@@ -289,7 +289,7 @@ export async function generateDailyStudyCards(logText: string, profile?: Profile
           `more. Only fewer when the entry genuinely holds fewer ideas; never pad with filler.` +
           (concise ? " Keep the backs SHORT and precise this time (no worked solutions) — but still one card per idea, as many as the entry supports." : ` ${CARD_STYLE_RULE}${FLASHCARD_STYLE_TEXT[styleArm || ""] || ""}`) },
         { role: "user", content:
-          `TODAY'S LOG ENTRY:\n"""\n${raw.slice(0, 12000)}\n"""${weakBlock}\n\n` +
+          `TODAY'S LOG ENTRY:\n"""\n${raw}\n"""${weakBlock}\n\n` +
           `Return JSON: {"title": short label (≤8 words, name the actual topic(s)), "cards": [{"front": "...", "back": "..."}, ...]}.` },
       ],
     }));
@@ -390,7 +390,7 @@ export async function generateDailyPracticeProblem(logText: string, profile?: Pr
           `only when "answer" genuinely isn't numeric. If the entry has NO real ` +
           `math/physics/science content, or you cannot write a genuine problem from it, output {"problem": null}.\n\n` +
           `Return ONLY this JSON: {"problem": {"problem": "...", "answer": "...", "check": "...", "format": "..."} | null}.` },
-        { role: "user", content: `TODAY'S LOG ENTRY:\n"""\n${raw.slice(0, 4000)}\n"""` },
+        { role: "user", content: `TODAY'S LOG ENTRY:\n"""\n${raw}\n"""` },
       ],
     }));
     const out = firstJson<{ problem?: { problem?: string; answer?: string; check?: string; format?: string } | null }>(res.choices[0]?.message?.content || "");
@@ -438,7 +438,7 @@ export async function checkFeynmanGap(logText: string, profile?: Profile): Promi
           `any real explanation to check (e.g. "did exercises 3-5", "reviewed vocab"), or it genuinely holds ` +
           `together, output {"gap": null}.\n\n` +
           `Return ONLY this JSON: {"gap": "..." | null}.` },
-        { role: "user", content: `TODAY'S LOG ENTRY:\n"""\n${raw.slice(0, 4000)}\n"""` },
+        { role: "user", content: `TODAY'S LOG ENTRY:\n"""\n${raw}\n"""` },
       ],
     }));
     const out = firstJson<{ gap?: string | null }>(res.choices[0]?.message?.content || "");
@@ -496,7 +496,7 @@ export async function extractJournalMemory(logText: string, profile?: Profile): 
           `moment either — don't force one from routine "did my homework" logging.\n\n` +
           `Return ONLY this JSON: {"facts": ["...", ...], "milestones": [{"subject": "...", "topic": "...", ` +
           `"label": "..."}, ...]} (each array 0-2 items, empty is normal/expected).` },
-        { role: "user", content: `TODAY'S LOG ENTRY:\n"""\n${raw.slice(0, 4000)}\n"""` },
+        { role: "user", content: `TODAY'S LOG ENTRY:\n"""\n${raw}\n"""` },
       ],
     }));
     const out = firstJson<{ facts?: string[]; milestones?: { subject?: string; topic?: string; label?: string }[] }>(res.choices[0]?.message?.content || "");
