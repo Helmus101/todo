@@ -11,7 +11,7 @@ import { contextKey as banditContextKey, chooseArm, DENSITY_ARMS } from "../band
 import { predictNextEngagement, predictWeakSubjects, aggregateSubjectSignals } from "../patterns.ts";
 import * as tasks from "../tasks.ts";
 import * as integrations from "../integrations.ts";
-import { M, ah, commit, isAdmin, isPaused, rateLimit, requireAuth } from "../http.ts";
+import { M, ah, commit, isAdmin, rateLimit, refuseIfCapped, requireAuth } from "../http.ts";
 import { listUsageRequests, grantExtraUsage, setFullAccessFor, listAdminUsers } from "../store.ts";
 import { weekKeyOf } from "../../shared/types.ts";
 import { setMe, ME_IDS } from "../../shared/tutorMemory.ts";
@@ -70,7 +70,7 @@ export function registerProfileRoutes(app: express.Express): void {
     // Beta-gated (defense in depth — the client button is already hidden when off, but the route itself
     // must not trust that alone). See Profile.betaFeatures' own doc comment.
     if (!req.session.profile?.betaFeatures) { res.status(403).json({ error: "Beta features are off — turn them on in Settings to try this." }); return; }
-    if (isPaused(req)) { res.status(403).json({ error: "AI is paused — resume it in Settings to personalize your theme." }); return; }
+    if (refuseIfCapped(req, res)) return;
     if (!aiReady()) { res.status(503).json({ error: "AI isn't configured." }); return; }
     try {
       const profile = req.session.profile ||= emptyProfile();

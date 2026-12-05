@@ -15,7 +15,7 @@ import * as tasks from "../tasks.ts";
 import * as jobs from "../jobs.ts";
 import * as integrations from "../integrations.ts";
 import * as pronoteSvc from "../pronote.ts";
-import { M, ah, commit, isPaused, mergeProfiles, mergeTasks, rateLimit, reqLang, requireAuth, saveSession, tasksPayload, toolsFor } from "../http.ts";
+import { M, ah, commit, isTutorBlocked, mergeProfiles, mergeTasks, rateLimit, refuseIfCapped, reqLang, requireAuth, saveSession, tasksPayload, toolsFor } from "../http.ts";
 
 // ── Study log: daily "what I learned today" → auto flashcards, + a week-end summary deck ──────────────
 // Each entry is modeled as a WebTask with source:"studylog" — reuses the existing flashcard-deck type,
@@ -285,7 +285,7 @@ export function registerStudyRoutes(app: express.Express): void {
       res.json(tasksPayload(req, req.session.tasks));
       return;
     }
-    if (isPaused(req)) { res.status(403).json({ error: "AI is paused — resume it in Settings to generate flashcards." }); return; }
+    if (refuseIfCapped(req, res)) return;
     if (!aiReady()) { res.status(503).json({ error: "AI isn't configured." }); return; }
     const now = new Date().toISOString();
     if (!t) {
@@ -449,7 +449,7 @@ export function registerStudyRoutes(app: express.Express): void {
   }));
 
   app.post("/api/studylog/week-summary", requireAuth, rateLimit(10, 60_000), ah(async (req, res) => {
-    if (isPaused(req)) { res.status(403).json({ error: "AI is paused — resume it in Settings to generate the summary." }); return; }
+    if (refuseIfCapped(req, res)) return;
     if (!aiReady()) { res.status(503).json({ error: "AI isn't configured." }); return; }
     const weekStart = String(req.body?.weekStart || "");
     if (!DATE_RE.test(weekStart)) { res.status(400).json({ error: "Invalid date." }); return; }
@@ -550,7 +550,7 @@ export function registerStudyRoutes(app: express.Express): void {
   }));
 
   app.post("/api/studylog/month-summary", requireAuth, rateLimit(10, 60_000), ah(async (req, res) => {
-    if (isPaused(req)) { res.status(403).json({ error: "AI is paused — resume it in Settings to generate the summary." }); return; }
+    if (refuseIfCapped(req, res)) return;
     if (!aiReady()) { res.status(503).json({ error: "AI isn't configured." }); return; }
     const monthStart = String(req.body?.monthStart || "");
     if (!MONTH_RE.test(monthStart) && !DATE_RE.test(monthStart)) { res.status(400).json({ error: "Invalid date." }); return; }
@@ -834,7 +834,7 @@ export function registerStudyRoutes(app: express.Express): void {
     const pages = Math.max(1, Math.min(COURSEWORK_MAX_PAGES, Math.round(Number(req.body?.pages) || 1)));
     const totalPages = Number(req.body?.totalPages) > 0 ? Math.min(9999, Math.round(Number(req.body.totalPages))) : undefined;
     const truncated = req.body?.truncated === true || (totalPages != null && totalPages > pages) || String(req.body?.text || "").length > COURSEWORK_MAX_CHARS;
-    const ready = aiReady() && !isPaused(req);
+    const ready = aiReady() && !isTutorBlocked(req);
     const sum = ready ? await summarizeCoursework(subject, name, text, p).catch(() => null) : null;
     if (sum) addUsage(p, sum.tokens, "other");
     const id = randomUUID();
@@ -868,7 +868,7 @@ export function registerStudyRoutes(app: express.Express): void {
         const current = await loadState(email);
         await saveState(email, { profile: mergeProfiles(current.profile || emptyProfile(), p), tasks: mergeTasks(current.tasks || [], req.session.tasks || []) });
       } catch { /* best-effort — the enqueue below merges on write too */ }
-      if (ready) for (const t of created) { try { await jobs.enqueueAndDrain(email, "execute_task", t.id, undefined, false); } catch { /* the kick loop / cron picks it up */ } }
+      if (ready) for (const t of created) { try { await jobs.enqueueAndDrain(email, "execute_task", t.id, { userInitiated: true }, false); } catch { /* the kick loop / cron picks it up */ } }
     }
     await commit(req);
     res.json({ doc, tasks: created.map((t) => ({ id: t.id, title: t.title })), profile: p, aiSummarized: !!sum });

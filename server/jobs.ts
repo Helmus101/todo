@@ -8,6 +8,7 @@
  * serverless instance can execute a task end to end. The DB job row is the lock and the retry ledger.
  */
 import { isFullApp } from "./fullApp.ts";
+import { pausedBlocksJob } from "./autoPause.ts";
 import { schoolRecordLine } from "./schoolRecord.ts";
 import type { WebTask, Profile, TaskStatus } from "../shared/types.ts";
 import { emptyProfile, canonStatus, isHandled, isInFlight, tzOf, addUsage, learnedProductiveHour } from "../shared/types.ts";
@@ -138,10 +139,49 @@ async function commitUser(email: string, profile: Profile, list: WebTask[]): Pro
   await store.saveState(email, { profile: mergedProfile, tasks: mergedTasks });
 }
 
+/** The daily upkeep that is NOT task generation: fresh Pronote grades + lessons (the school record the student sees) and Otto's synthesized
+ *  read on the student (profile.studentModel, which the tutor and journal memory use). It keeps running while Otto is paused, because
+ *  "Pause Otto" only stops Otto generating and running tasks on its own. Best-effort throughout: a failure never blocks anything. */
+async function runUpkeep(email: string, profile: Profile, taskList: WebTask[]): Promise<void> {
+  // Pull fresh grade averages alongside the daily sweep — best-effort, same "Pronote is the source of truth
+  // for what it reports" merge as the manual Settings sync, just automatic so a student never has to think
+  // about it. A failure here (Pronote down, no grades yet) never blocks the sweep itself.
+  try {
+    if ((await pronoteConnected(email)).connected) { applyPronoteGrades(profile, await pronoteGrades(email)); await syncPronoteLessons(profile, email); }
+  } catch { /* best-effort */ }
+  // Refresh Otto's synthesized "read" on this student (profile.studentModel). shouldRefreshStudentModel gates
+  // on "not already refreshed today" + "real activity since", so an inactive account costs nothing.
+  if (shouldRefreshStudentModel(profile)) {
+    try {
+      // Best-effort: a bandit-state load hiccup just means the synthesis runs without the "learned
+      // behavioral preferences" section below, never blocks the studentModel refresh itself.
+      let banditStates: Partial<Record<"chatstyle" | "pomodoro" | "ordering", BanditState>> | undefined;
+      try {
+        const [chatstyle, pomodoro, ordering] = await Promise.all([
+          store.loadBanditState(email, "chatstyle"),
+          store.loadBanditState(email, "pomodoro"),
+          store.loadBanditState(email, "ordering"),
+        ]);
+        banditStates = { chatstyle, pomodoro, ordering };
+      } catch { /* best-effort */ }
+      const synth = await claude.synthesizeStudentModel(profile, taskList, banditStates);
+      if (synth) {
+        profile.studentModel = { summary: synth.summary, updatedAt: new Date().toISOString(), basedOnActivityAt: profile.lastTutorActivityAt };
+        addUsage(profile, synth.tokens, "student_model");
+      }
+    } catch { /* best-effort */ }
+  }
+}
+
 async function processSweep(job: store.Job): Promise<string> {
   const email = job.user_email;
   const { profile, list } = await loadUser(email);
-  if (profile.paused) return "skipped: AI paused";
+  if (pausedBlocksJob(profile, job.input)) {
+    // Paused: Otto does not generate or run tasks on its own, but the rest of the daily upkeep still happens (grades, the tutor's read of
+    // the student). lastSweepAt is NOT stamped, so the first sweep after resuming is still due instead of waiting until tomorrow.
+    try { await runUpkeep(email, profile, list); await commitUser(email, profile, list); } catch { /* best-effort */ }
+    return "skipped: AI paused";
+  }
   const extras = await integrations.getAgentTools(email, { primaryAccounts: profile.primaryAccounts });
   // Pronote is read directly by discoverSourceItems (server/discover.ts), entirely outside the Composio
   // toolset — a Pronote-only lycéen (no Gmail) has an empty `extras.tools` but genuinely has something for
@@ -195,34 +235,7 @@ async function processSweep(job: store.Job): Promise<string> {
   autoRunSpent += toRun.length;
   tasks.recordAutoRuns(profile, autoRunSpent, new Date());
   profile.lastSweepAt = new Date().toISOString(); // durable "checked today" marker — survives restarts
-  // Pull fresh grade averages alongside the daily sweep — best-effort, same "Pronote is the source of truth
-  // for what it reports" merge as the manual Settings sync, just automatic so a student never has to think
-  // about it. A failure here (Pronote down, no grades yet) never blocks the sweep itself.
-  try {
-    if ((await pronoteConnected(email)).connected) { applyPronoteGrades(profile, await pronoteGrades(email)); await syncPronoteLessons(profile, email); }
-  } catch { /* best-effort */ }
-  // Refresh Otto's synthesized "read" on this student (profile.studentModel). shouldRefreshStudentModel gates
-  // on "not already refreshed today" + "real activity since", so an inactive account costs nothing.
-  if (shouldRefreshStudentModel(profile)) {
-    try {
-      // Best-effort: a bandit-state load hiccup just means the synthesis runs without the "learned
-      // behavioral preferences" section below, never blocks the studentModel refresh itself.
-      let banditStates: Partial<Record<"chatstyle" | "pomodoro" | "ordering", BanditState>> | undefined;
-      try {
-        const [chatstyle, pomodoro, ordering] = await Promise.all([
-          store.loadBanditState(email, "chatstyle"),
-          store.loadBanditState(email, "pomodoro"),
-          store.loadBanditState(email, "ordering"),
-        ]);
-        banditStates = { chatstyle, pomodoro, ordering };
-      } catch { /* best-effort */ }
-      const synth = await claude.synthesizeStudentModel(profile, next, banditStates);
-      if (synth) {
-        profile.studentModel = { summary: synth.summary, updatedAt: new Date().toISOString(), basedOnActivityAt: profile.lastTutorActivityAt };
-        addUsage(profile, synth.tokens, "student_model");
-      }
-    } catch { /* best-effort */ }
-  }
+  await runUpkeep(email, profile, next);
   // LEGACY SUPPORT ONLY: the "big IB project" milestone feature (dated sub-steps for an Extended Essay/
   // TOK/CAS/IA, via step.targetDate) was removed by direct request — writeStepsFromContext (claude.ts) no
   // longer creates new targetDate steps for any task, IB or otherwise. This loop still re-dates whatever
@@ -281,7 +294,7 @@ async function processExecuteTask(job: store.Job): Promise<string> {
   const { profile, list } = await loadUser(email);
   // Paused: the job is consumed, so revert the task from "queued" to "ready" — otherwise it would look
   // like it's working forever, since nothing re-enqueues a queued task.
-  if (profile.paused) {
+  if (pausedBlocksJob(profile, job.input)) {
     const t = list.find((x) => x.id === taskId);
     if (t && isInFlight(t.status)) { t.status = "ready"; t.updatedAt = new Date().toISOString(); await commitUser(email, profile, list); }
     return "skipped: AI paused";
@@ -433,7 +446,7 @@ async function processExecuteStep(job: store.Job): Promise<string> {
     const t = list.find((x) => x.id === taskId);
     if (t && isInFlight(t.status)) { t.status = "ready"; t.updatedAt = new Date().toISOString(); }
   };
-  if (profile.paused) { restStatus(); await commitUser(email, profile, list); return "skipped: AI paused"; }
+  if (pausedBlocksJob(profile, job.input)) { restStatus(); await commitUser(email, profile, list); return "skipped: AI paused"; }
   // Approve & Run is always user-present → interactive reserve, matching the route that enqueued it.
   if (!Number.isInteger(index)) { restStatus(); await commitUser(email, profile, list); return "skipped: bad step index"; }
   await store.recordEvent(email, "step_started", { taskId, jobId: job.id, message: `Running step ${index + 1}` });
@@ -616,7 +629,8 @@ export async function cronTick(): Promise<{ users: number; enqueued: number; pro
     if (Date.now() - tickStart > 100_000) break;
     try {
       const { profile, list } = await loadUser(email);
-      if (profile.paused || !isFullApp(email, profile)) continue; // tutor-only accounts have no background work
+      if (!isFullApp(email, profile)) continue; // tutor-only accounts have no background work
+      // A PAUSED account still gets its daily sweep job: while paused that job only does the non-task upkeep (see processSweep).
 
       // (1) SWEEP FIRST — once a day, fixed at SWEEP_HOUR (16:00) local time, not a multi-times-a-day
       // cadence (see sweepDue's own doc comment). Uses the persisted lastSweepAt marker (survives
@@ -647,6 +661,7 @@ export async function cronTick(): Promise<{ users: number; enqueued: number; pro
       // clicked and nothing that showed up as a single obvious "why did this cost so much" line anywhere.
       // Recovering a genuinely ORPHANED task (one whose execution was already committed to and paid for
       // once) is NOT new discretionary spend, so only the brand-new "ready" picks are capped here.
+      if (profile.paused) continue; // paused: no unattended task runs
       const activeIds = await store.activeJobTaskIds(email);
       const candidates = tasksToEnqueue(list, activeIds);
       const orphaned = candidates.filter((t) => canonStatus(t.status) === "queued");

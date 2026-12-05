@@ -337,10 +337,20 @@ export function reqLang(req: express.Request): "fr" | "en" {
 
 export function M(req: express.Request, fr: string, en: string): string { return en; }
 
-// "Pause all AI usage" — the ONE toggle that stops generation and task runs. Enforced server-side
-// (isPaused, used below) so it holds even if a stale client tab tries to call one of those routes anyway.
-/** The "Pause Otto" switch stops the AI TASK work (sweeps, task preparation, auto-runs, task chats). The tutor is not part of it: a student
- *  who paused task AI can still study. The tutor is only stopped by the weekly allowance being used up. */
+// "Pause Otto" stops Otto from generating and running tasks ON ITS OWN (the daily sweep, auto-refine, auto-runs) and nothing else.
+// It is enforced where that automatic work happens (server/jobs.ts via pausedBlocksJob, server/autoPause.ts), NOT on the routes a student
+// uses deliberately: the journal, flashcards, summaries, the tutor, task chats, running a task, themes and documents all keep working.
+// The only thing that stops those is the weekly allowance (isTutorBlocked / refuseIfCapped below).
+/** The weekly allowance is used up: the single gate for every AI route a student triggers themselves. Pause does not come through here. */
+export const AI_CAP_MESSAGE = "This week's AI allowance is used up. Ask for more usage and it comes back as soon as it's approved.";
+/** Sends the standard "allowance used up" refusal and returns true when the weekly allowance is gone. Use as `if (refuseIfCapped(req, res)) return;`. */
+export function refuseIfCapped(req: express.Request, res: express.Response): boolean {
+  if (!isTutorBlocked(req)) return false;
+  res.status(429).json({ error: AI_CAP_MESSAGE, code: "weekly_cap" });
+  return true;
+}
+/** (Legacy, kept because a test pins its shape.) "Paused OR over the cap". No route a student triggers deliberately should use this any more:
+ *  pause only stops automatic task generation, see above. The tutor and the other study tools stay available while Otto is paused. */
 export const isTutorBlocked = (req: express.Request): boolean => overWeeklyCap(req);
 export const isPaused = (req: express.Request): boolean => !!req.session.profile?.paused || overWeeklyCap(req);
 /** This week's AI allowance (default $5, WEEKLY_AI_CAP_USD overrides, plus whatever the admin granted) is used up. Every AI route refuses through isPaused. */
