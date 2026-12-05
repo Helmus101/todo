@@ -393,7 +393,7 @@ export function SettingsPage({ status, tasks, onSignOut, onChanged, onTasksChang
             <LanguagePicker />
           </label>
           {status.fullApp ? <label className="set-row">
-            <span className="set-text"><b>{"Pause Otto"}</b><span className="settings-hint">{"Stops the AI task work: sweeps, task preparation and auto-runs. The tutor keeps working, and your tasks stay as they are."}</span></span>
+            <span className="set-text"><b>{"Pause Otto"}</b><span className="settings-hint">{"Stops Otto from generating and running tasks on its own: the daily sweep and auto-runs. Your journal, the tutor, flashcards and summaries, and anything you start yourself keep working, and your tasks stay as they are."}</span></span>
             <span className="switch"><input type="checkbox" checked={paused} onChange={(e) => {
               const v = e.target.checked;
               setPausedLocal(v);

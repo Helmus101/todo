@@ -2462,6 +2462,30 @@ section("AI pauses itself after a week with open tasks and nothing checked off")
   check("a Journal entry is not a task", shouldAutoPause([{ id: "j", title: "j", status: "ready", source: "studylog", createdAt: iso(30) }], {}, now) === false);
 }
 
+section("Pause Otto stops ONLY automatic task generation: the journal, tutor, study tools and anything the student starts keep working");
+{
+  const { pausedBlocksJob } = await import("../server/autoPause.ts");
+  check("not paused: nothing is ever blocked", pausedBlocksJob({}, undefined) === false && pausedBlocksJob({ paused: false }, {}) === false && pausedBlocksJob(undefined, undefined) === false);
+  check("paused: an automatic job (the daily sweep, an auto-run, a spun-off follow-up) is blocked", pausedBlocksJob({ paused: true }, undefined) === true && pausedBlocksJob({ paused: true }, null) === true && pausedBlocksJob({ paused: true }, {}) === true && pausedBlocksJob({ paused: true }, { index: 2 }) === true);
+  check("paused: a job the student started (Run now, Revise, Run this step, manual Refresh, adding a task) still runs", pausedBlocksJob({ paused: true }, { userInitiated: true }) === false && pausedBlocksJob({ paused: true }, { manual: true, userInitiated: true }) === false);
+  check("the flag must be exactly true: a truthy string does not unlock automatic work", pausedBlocksJob({ paused: true }, { userInitiated: "yes" }) === true && pausedBlocksJob({ paused: true }, "userInitiated") === true);
+
+  const srv = (f) => readFileSync(new URL("../server/" + f, import.meta.url), "utf8");
+  const study = srv("routes/study.ts"), tasksR = srv("routes/tasks.ts"), profileR = srv("routes/profile.ts"), jobs = srv("jobs.ts"), httpS = srv("http.ts");
+  check("no route a student triggers on purpose is stopped by pause (journal, flashcards, summaries, documents, themes, task chat, run, refine)", ![study, tasksR, profileR].some((src) => /\bisPaused\(/.test(src)) && !/\.paused\b/.test(study));
+  check("those routes stop only at the weekly allowance, with one shared message", (tasksR.match(/refuseIfCapped\(req, res\)/g) || []).length >= 8 && /refuseIfCapped\(req, res\)/.test(study) && /refuseIfCapped\(req, res\)/.test(profileR) && /export function refuseIfCapped/.test(httpS) && /code: "weekly_cap"/.test(httpS));
+  check("a document or a manual task AI-summarises/refines while paused (only the cap holds it back)", /const ready = aiReady\(\) && !isTutorBlocked\(req\);/.test(study) && /const ready = aiReady\(\) && !isTutorBlocked\(req\);/.test(tasksR));
+  check("every job gate uses the one rule, so only AUTOMATIC jobs are skipped while paused", (jobs.match(/pausedBlocksJob\(profile, job\.input\)/g) || []).length === 3 && !/if \(profile\.paused\)/.test(jobs.replace(/if \(profile\.paused\) continue; \/\/ paused: no unattended task runs/, "")));
+  check("the jobs the student starts are flagged userInitiated (run, revise, step, manual sweep, manual task, document)", /enqueueAndDrain\(user, type, id, \{ \.\.\.\(input \|\| \{\}\), userInitiated: true \}\)/.test(tasksR) && /enqueueAndDrain\(user, "sweep", undefined, \{ userInitiated: true \}\)/.test(tasksR) && /"execute_task", added\.id, \{ userInitiated: true \}/.test(tasksR) && /"execute_task", t\.id, \{ userInitiated: true \}/.test(study));
+  const sweepFn = jobs.slice(jobs.indexOf("async function processSweep"));
+  const pausedBranch = sweepFn.slice(sweepFn.indexOf("if (pausedBlocksJob(profile, job.input)) {"), sweepFn.indexOf('return "skipped: AI paused";'));
+  check("a paused account still gets its daily sweep job, which only does the non-task upkeep and does not stamp lastSweepAt (so resuming sweeps the same day)", !/if \(profile\.paused \|\| !isFullApp/.test(jobs) && /runUpkeep\(email, profile, list\)/.test(pausedBranch) && !/lastSweepAt\s*=/.test(pausedBranch) && /profile\.lastSweepAt = new Date\(\)\.toISOString\(\)/.test(sweepFn));
+  check("only the unattended auto-runs are skipped for a paused account in the cron catch-all", /if \(profile\.paused\) continue; \/\/ paused: no unattended task runs/.test(jobs));
+  const app = readFileSync(new URL("../client/App.tsx", import.meta.url), "utf8"), settings = readFileSync(new URL("../client/pages/Settings.tsx", import.meta.url), "utf8");
+  check("the client keeps finishing in-flight work while paused (the kick loop is not gated on pause), but the automatic daily sweep still is", /if \(!connected \|\| !loaded\) return;\s*\n\s*if \(!status\?\.fullApp \|\| !hasActiveWork\(tasks\)\) return;/.test(app) && /\[connected, loaded, status\?\.fullApp, hasActiveWork\(tasks\)\]/.test(app) && /if \(signedOutRef\.current \|\| !connected \|\| status\?\.paused \|\| sweeping\.current\) return;/.test(app));
+  check("the words say what pause does: automatic task generation only; journal and the rest keep working", /Stops Otto from generating and running tasks on its own/.test(settings) && /Your journal, the tutor, flashcards and summaries/.test(settings) && /Your journal, the tutor, study tools and anything you start yourself still work/.test(app));
+}
+
 section("Weekly AI allowance: $5 a week, extra only by grant, admin-only grants");
 {
   const { weeklyUsage, addWeeklyCost, weekKeyOf, WEEKLY_CAP_USD, addUsage } = await import("../shared/types.ts");
@@ -2486,7 +2510,7 @@ section("Weekly AI allowance: $5 a week, extra only by grant, admin-only grants"
   check("only tjong.willem@gmail.com is admin by default", /ADMIN_EMAILS \|\| "tjong\.willem@gmail\.com"/.test(http));
   check("granting and listing requests are admin-only, and a grant clears the request", /"\/api\/admin\/grant-usage"[\s\S]{0,200}if \(!isAdmin\(req\)\)/.test(prof) && /"\/api\/admin\/usage-requests"[\s\S]{0,200}if \(!isAdmin\(req\)\)/.test(prof));
   check("the voice token and board routes stop at the cap with a clear message", (tut.match(/code: "weekly_cap"/g) || []).length >= 2 && !/isPaused\(req\)/.test(tut));
-  check("Pause Otto stops AI task work but not the tutor: tutor routes only stop at the weekly allowance", /isTutorBlocked = \(req: express\.Request\): boolean => overWeeklyCap\(req\)/.test(readFileSync(new URL("../server/http.ts", import.meta.url), "utf8")) && /req\.body\?\.primer === true \? isTutorBlocked\(req\) : isPaused\(req\)/.test(readFileSync(new URL("../server/routes/tasks.ts", import.meta.url), "utf8")));
+  check("Pause Otto does not stop the tutor or task chats: they only stop at the weekly allowance (pause is for automatic task generation)", /isTutorBlocked = \(req: express\.Request\): boolean => overWeeklyCap\(req\)/.test(readFileSync(new URL("../server/http.ts", import.meta.url), "utf8")) && /app\.post\("\/api\/tasks\/:id\/chat"[^\n]*\n[^\n]*\n\s*if \(refuseIfCapped\(req, res\)\) return;/.test(readFileSync(new URL("../server/routes/tasks.ts", import.meta.url), "utf8")));
 }
 
 section("The voice tutor is Socratic: the rule is in the prompt, nothing contradicts it, and the board never gives the answer away");

@@ -671,7 +671,8 @@ export function App() {
   const kickIdle = useRef(0), kickSkip = useRef(0), lastKickSig = useRef("");
   const hasActiveWork = (list: WebTask[]) => list.some((t) => isInFlight(t.status) || canonStatus(t.status) === "failed_retryable");
   useEffect(() => {
-    if (!connected || !loaded || status?.paused) return;
+    // Not gated on "paused": Pause Otto only stops Otto acting on its own, so anything in flight was started by the student and must finish.
+    if (!connected || !loaded) return;
     if (!status?.fullApp || !hasActiveWork(tasks)) return;
     kickIdle.current = 0; kickSkip.current = 0;
     const tick = async () => {
@@ -707,7 +708,7 @@ export function App() {
     const onVisible = () => { if (!document.hidden) void tick(); };
     document.addEventListener("visibilitychange", onVisible);
     return () => { clearInterval(id); document.removeEventListener("visibilitychange", onVisible); };
-  }, [connected, loaded, status?.paused, status?.fullApp, hasActiveWork(tasks)]);
+  }, [connected, loaded, status?.fullApp, hasActiveWork(tasks)]);
 
   // Manual ↻ Refresh: an on-demand FORCED sweep (bypasses the daily floor). The automatic daily sweep is
   // sweepIfDue above — once per day, retried on focus/interval until it succeeds, never more.
@@ -1049,7 +1050,7 @@ export function App() {
         <div className="autopause-banner" role="alert">
           <div>
             <b>{"AI is paused."}</b>
-            <span>{" You haven't checked off a task in over a week, so Otto stopped using AI. Ready to get going again?"}</span>
+            <span>{" You haven't checked off a task in over a week, so Otto stopped generating tasks on its own. Your journal, the tutor and everything you start yourself still work. Ready to get going again?"}</span>
           </div>
           <button type="button" className="btn primary" onClick={() => { void api.setPaused(false).then(() => loadStatus()).catch((e: any) => notify(e?.message || "Couldn't resume — try again.", "error")); }}>{"Restart AI"}</button>
         </div>
@@ -1148,7 +1149,7 @@ export function App() {
             <div className="intro paused-banner">
               <div className="intro-body">
                 <div className="intro-title">{"Otto is paused"}</div>
-                <p>{"Task AI is off; the tutor still works. Turn it back on in Settings whenever you're ready — nothing's been lost."}</p>
+                <p>{"Otto won't generate or run tasks on its own. Your journal, the tutor, study tools and anything you start yourself still work. Turn it back on in Settings whenever you're ready — nothing's been lost."}</p>
               </div>
               <button className="btn xs ghost" onClick={() => navigate("settings")}>{"Settings"}</button>
             </div>
