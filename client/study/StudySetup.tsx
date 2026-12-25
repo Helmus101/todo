@@ -15,6 +15,9 @@ interface StudySetupProps {
   onStart: (materials: StudyMaterial[], pomodoro: PomodoroChoice, audio: AudioChoice) => void;
   onResume?: () => void;
   onExit: () => void;
+  cameraOptIn: boolean;
+  /** Absent when the account already has the camera through beta features: nothing to choose here. */
+  onCameraOptIn?: (on: boolean) => void;
 }
 
 const YOUTUBE_RE = /(?:youtube\.com\/watch\?v=|youtu\.be\/)([a-zA-Z0-9_-]{11})/;
@@ -109,7 +112,7 @@ function buildTaskMaterials(task: WebTask): StudyMaterial[] {
   return materials;
 }
 
-export function StudySetup({ task, existingEnv, onStart, onResume, onExit }: StudySetupProps) {
+export function StudySetup({ task, existingEnv, onStart, onResume, onExit, cameraOptIn, onCameraOptIn }: StudySetupProps) {
   const L = useLang();
   const initialMaterials = useMemo(() => existingEnv?.materials || buildTaskMaterials(task), [existingEnv, task]);
   const [materials, setMaterials] = useState<StudyMaterial[]>(initialMaterials);
@@ -356,6 +359,16 @@ export function StudySetup({ task, existingEnv, onStart, onResume, onExit }: Stu
             <p className="sm-setup-personalized-note">{"Set from how your focus has trended recently."}</p>
           ) : null}
         </div>
+
+        {onCameraOptIn && (
+          <div className="sm-setup-section">
+            <label className="sm-setup-toggle-row">
+              <input type="checkbox" checked={cameraOptIn} onChange={(e) => onCameraOptIn(e.target.checked)} />
+              <span>{"Focus camera"}</span>
+            </label>
+            <p className="sm-setup-hint">{"Adds a switch to your desk that uses your webcam to estimate when your attention drifts. The video stays on this device; only the focus scores are saved to your account."}</p>
+          </div>
+        )}
 
         {/* Start button */}
         <div className="sm-setup-footer">

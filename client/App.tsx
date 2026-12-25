@@ -776,7 +776,7 @@ export function App() {
   const [fullTry, setFullTry] = useState(0);
   useEffect(() => {
     if (!status?.loggedIn || fullApp) return;
-    const ok = route === "tutor" || route.startsWith("tutor/session/") || route === "settings" || route === "full" || route === "privacy" || route === "terms" || route === "research" || route === "blog" || route.startsWith("blog/");
+    const ok = route === "tutor" || route === "study" || route.startsWith("tutor/session/") || route === "settings" || route === "full" || route === "privacy" || route === "terms" || route === "research" || route === "blog" || route.startsWith("blog/");
     if (!ok) navigate("tutor");
   }, [status?.loggedIn, fullApp, route]);
   // /full: unlock everything for this account, then show Today.
@@ -1002,6 +1002,7 @@ export function App() {
         {!fullApp ? (
           <nav className="topnav-links">
             <a className={`topnav-link ${route === "tutor" || route.startsWith("tutor/session/") ? "active" : ""}`} href="/tutor">{"Tutor"}</a>
+            <a className={`topnav-link ${route === "study" ? "active" : ""}`} href="/study">{"Focus"}</a>
             <a className={`topnav-link ${route === "settings" ? "active" : ""}`} href="/settings">{"Settings"}</a>
             <button type="button" className="topnav-link" onClick={() => void signOut()}>{"Sign out"}</button>
           </nav>

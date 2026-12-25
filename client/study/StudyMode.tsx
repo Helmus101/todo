@@ -278,6 +278,15 @@ export function StudyMode({ task: taskProp, onExit, onTaskUpdate, userId, langua
         ...(!taskProp.board?.length && local.board.length ? { board: local.board } : {}),
         ...(!taskProp.problems?.length && local.problems.length ? { problems: local.problems } : {}) }
     : taskProp;
+  // The student's own opt-in to the focus camera, ticked on the setup screen (off by default, remembered per
+  // account on this device). Separate from betaFeatures, which also turns on server-side personalization.
+  const cameraOptInKey = `otto-focus-camera:${userId || ""}`;
+  const [cameraOptIn, setCameraOptIn] = useState(() => { try { return localStorage.getItem(cameraOptInKey) === "1"; } catch { return false; } });
+  const changeCameraOptIn = (on: boolean) => {
+    setCameraOptIn(on);
+    try { if (on) localStorage.setItem(cameraOptInKey, "1"); else localStorage.removeItem(cameraOptInKey); } catch { /* lasts for this session only */ }
+  };
+  const cameraAllowed = betaFeatures || cameraOptIn;
   const [phase, setPhase] = useState<"setup" | "session">("setup");
   const [env, setEnv] = useState<StudyEnvironment | null>(null);
   const [sessionStatus, setSessionStatus] = useState<SessionStatus>("idle");
@@ -1140,7 +1149,7 @@ export function StudyMode({ task: taskProp, onExit, onTaskUpdate, userId, langua
       <div className="screen-center">
         <h2 className="mb-3">{"Study Mode requires a larger screen"}</h2>
         <p>{"Study Mode is designed for laptop and iPad. Continue using Otto on this device, and switch to a larger screen to start a study session."}</p>
-        <button className="btn" onClick={onExit}>{"← Back to tasks"}</button>
+        <button className="btn" onClick={onExit}>{"Go back"}</button>
       </div>
     );
   }
@@ -1154,6 +1163,8 @@ export function StudyMode({ task: taskProp, onExit, onTaskUpdate, userId, langua
         onStart={startSession}
         onResume={env ? resumeSession : undefined}
         onExit={onExit}
+        cameraOptIn={cameraAllowed}
+        onCameraOptIn={betaFeatures ? undefined : changeCameraOptIn}
       />
     );
   }
@@ -1213,12 +1224,12 @@ export function StudyMode({ task: taskProp, onExit, onTaskUpdate, userId, langua
           separately from the CameraArtifact widget, causing a second getUserMedia prompt that could kick
           the browser out of fullscreen — the "study mode sometimes auto exits" report. Now the camera
           is owned by useFocusCamera (started once, shared), and this overlay is just a lightweight VIEW
-          onto its tracking state. Gated on betaFeatures — hidden entirely (not shown-but-disabled) when
-          off, since camera access is the most privacy-sensitive item behind the beta toggle and shouldn't
+          onto its tracking state. Gated on cameraAllowed — hidden entirely (not shown-but-disabled) when
+          off, since camera access is the most privacy-sensitive item behind an opt-in and shouldn't
           be visible/inviting a click until a student has actually opted in. useFocusCamera itself is
           unchanged; this is the one UI entry point that ever calls startCamera. */}
-      {betaFeatures && <div className={`sm-focus-overlay ${chromeIdle ? "sm-chrome-idle" : ""}`} style={{
-        position: "absolute", top: "52px", right: "12px", display: "flex", alignItems: "center", gap: "8px",
+      {cameraAllowed && <div className={`sm-focus-overlay ${chromeIdle ? "sm-chrome-idle" : ""}`} style={{
+        position: "absolute", top: "53px", right: "12px", display: "flex", alignItems: "center", gap: "8px",
         zIndex: 50, transition: "opacity 0.4s ease",
       }}>
         {focusCamera.enabled && focusCamera.tracking.status === "ready" && (
@@ -1228,8 +1239,8 @@ export function StudyMode({ task: taskProp, onExit, onTaskUpdate, userId, langua
             backdropFilter: "blur(var(--blur)) saturate(180%)", WebkitBackdropFilter: "blur(var(--blur)) saturate(180%)",
             fontSize: "12px", color: "var(--ink)", pointerEvents: "none",
           }}>
-            <span style={{ fontSize: "16px", display: "inline-flex", alignItems: "center" }}>
-              {focusCamera.tracking.concentration >= 70 ? <Target size={16} aria-hidden="true" /> : focusCamera.tracking.concentration >= 40 ? "◐" : "○"}
+            <span style={{ fontSize: "12px", lineHeight: 1, display: "inline-flex", alignItems: "center" }}>
+              {focusCamera.tracking.concentration >= 70 ? <Target size={12} aria-hidden="true" /> : focusCamera.tracking.concentration >= 40 ? "◐" : "○"}
             </span>
             <span>{focusCamera.tracking.concentration}</span>
             <span className="muted-11">
@@ -1279,11 +1290,11 @@ export function StudyMode({ task: taskProp, onExit, onTaskUpdate, userId, langua
             onOpenDeck: (id, title) => openArtifactByKind("deck", id, title),
             onOpenQuiz: (id, title) => openArtifactByKind("quiz", id, title),
           }}
-          // Only exposed to the canvas while beta is on. Not just the add-path (ToolsDrawer/onAddTool
-          // above) — a camera widget placed on a board before the student turned beta off must not keep
+          // Only exposed to the canvas while the camera is opted in. Not just the add-path (ToolsDrawer/onAddTool
+          // above) — a camera widget placed on a board before the student opted out must not keep
           // rendering a live "start camera" button afterward. ArtifactCanvas's `camera ? <CameraArtifact>
           // : null` already handles an undefined camera by rendering nothing for that widget.
-          camera={betaFeatures ? focusCamera : undefined}
+          camera={cameraAllowed ? focusCamera : undefined}
         />
 
         {/* ── Panels (Layer 2) ── */}
@@ -1330,7 +1341,7 @@ export function StudyMode({ task: taskProp, onExit, onTaskUpdate, userId, langua
         {openPanel === "tools" && (
           <ToolsDrawer
             template={env.template}
-            betaFeatures={betaFeatures}
+            betaFeatures={cameraAllowed}
             onClose={() => setOpenPanel(null)}
             onAddLink={(url) => {
               // Lets a student open a Google Doc/Sheet/Slides mid-session — not just the materials
@@ -1370,9 +1381,9 @@ export function StudyMode({ task: taskProp, onExit, onTaskUpdate, userId, langua
             }}
             onAddTool={(type) => {
               // Same "don't trust the caller" posture as onAddLink's own gdoc re-check just above: the
-              // drawer already omits this tool when betaFeatures is off, but re-checking here means this
+              // drawer already omits this tool without the opt-in, but re-checking here means this
               // stays safe even if another caller is ever added later.
-              if (type === "camera" && !betaFeatures) { setOpenPanel(null); return; }
+              if (type === "camera" && !cameraAllowed) { setOpenPanel(null); return; }
               const newArtifact: ArtifactState = {
                 id: crypto.randomUUID(),
                 type,
