@@ -27,7 +27,7 @@ import * as tasks from "../tasks.ts";
 import * as jobs from "../jobs.ts";
 import * as integrations from "../integrations.ts";
 import * as pronoteSvc from "../pronote.ts";
-import { PROD, ah, commit, dailyTurnCap, isPaused, isTutorBlocked, mergeProfiles, mergeTasks, oneTurnAtATime, outgoingTasks, rateLimit, requireAuth, saveSession, scheduler, tasksPayload, toolsFor } from "../http.ts";
+import { PROD, ah, commit, dailyTurnCap, isTutorBlocked, mergeProfiles, mergeTasks, oneTurnAtATime, outgoingTasks, rateLimit, refuseIfCapped, requireAuth, saveSession, scheduler, tasksPayload, toolsFor } from "../http.ts";
 
 /** Response-only slimming of the task list (never persisted): a finished/dismissed tutor session keeps its
  *  whole chat + board + events in the account row, but the client keeps its own session history locally and
@@ -263,7 +263,7 @@ const runViaJob = async (req: express.Request, res: express.Response, type: "exe
     // time. A prior "false" override here left a manual click silently doing nothing but flip the task to
     // "queued" — reported live as "Run now doesn't work". Inline drains take ONE job (jobs.ts),
     // and a run killed by the 300 s function limit is retried once its 6-minute job lock expires.
-    const job = await jobs.enqueueAndDrain(user, type, id, input);
+    const job = await jobs.enqueueAndDrain(user, type, id, { ...(input || {}), userInitiated: true });
     // enqueueJob is idempotent PER TASK, not per job type — if a job of a DIFFERENT kind is already active
     // for this task (e.g. an auto-queued execute_task still running when the user asks to revise), it
     // returns THAT job as-is, silently discarding the new input (the revise note never gets applied).
@@ -488,7 +488,7 @@ export function registerTaskRoutes(app: express.Express): void {
 
    // min gap between background sweeps
   app.post("/api/tasks/generate", requireAuth, rateLimit(10, 60_000), async (req, res) => {
-    if (isPaused(req)) { res.status(403).json({ error: "AI is paused — resume it in Settings to sweep for new tasks." }); return; }
+    if (refuseIfCapped(req, res)) return;
     try {
       const user = req.session.user!;
       const force = req.body?.force === true; // the manual Refresh button — always run a REAL sweep
@@ -505,7 +505,7 @@ export function registerTaskRoutes(app: express.Express): void {
       res.status(400).json({ error: "Connect Gmail, Google Calendar, or Pronote in Settings so Otto has something to read." });
       return;
     }
-      const job = await jobs.enqueueAndDrain(user, "sweep");
+      const job = await jobs.enqueueAndDrain(user, "sweep", undefined, { userInitiated: true });
       if (job.status === "succeeded") req.session.lastGenTime = new Date().toISOString();
       // The job committed to the CLOUD copy — fold it into this session so the response reflects it.
       // bypassCache is REQUIRED here, not an optimization: the sweep may well have run its commit on a
@@ -551,7 +551,7 @@ export function registerTaskRoutes(app: express.Express): void {
     // side effect, but that isn't reliable (the run can defer, fail, or not return a title), so a vague raw
     // title stuck around on the card. The execution run can still further sharpen it. When AI is
     // unavailable/paused/over budget, it goes in unrefined and the background sweep's auto-refine cleans it up.
-    const ready = aiReady() && !isPaused(req);
+    const ready = aiReady() && !isTutorBlocked(req);
     const refined = ready ? await refineManualTask(title, req.session.profile, schoolRecordLine(req.session.tasks, req.session.profile)).catch(() => null) : null;
     if (refined) addUsage(req.session.profile ||= emptyProfile(), refined.tokens, "manual_refine");
     try {
@@ -587,7 +587,7 @@ export function registerTaskRoutes(app: express.Express): void {
         // Draining inline (not just enqueueJob) matters here: without it the task sat at "queued" until the
         // next cron tick or manual Kick — on Vercel Hobby cron that's once a day — which is exactly the "stuck
         // on Queued with no progress" bug reported live from a fresh manual task.
-        try { await jobs.enqueueAndDrain(req.session.user!, "execute_task", added.id, undefined, false); } catch { /* client kick / cron will still pick it up */ }
+        try { await jobs.enqueueAndDrain(req.session.user!, "execute_task", added.id, { userInitiated: true }, false); } catch { /* client kick / cron will still pick it up */ }
       }
       res.json(tasksPayload(req, req.session.tasks));
     } catch (e: any) {
@@ -664,7 +664,7 @@ export function registerTaskRoutes(app: express.Express): void {
 
   // Refine an UNREFINED manual task (one added while AI was paused/unavailable) now that AI is back.
   app.post("/api/tasks/:id/refine", requireAuth, rateLimit(10, 60_000), async (req, res) => {
-    if (isPaused(req)) { res.status(403).json({ error: "AI is paused — resume it in Settings to refine." }); return; }
+    if (refuseIfCapped(req, res)) return;
     if (!aiReady()) { res.status(503).json({ error: "AI isn't configured." }); return; }
     const t = (req.session.tasks || []).find((x) => x.id === String(req.params.id));
     if (!t) { res.status(404).json({ error: "Not found." }); return; }
@@ -680,7 +680,7 @@ export function registerTaskRoutes(app: express.Express): void {
 
   // Regenerate steps for an existing task using the new architecture
   app.post("/api/tasks/:id/regenerate", requireAuth, rateLimit(5, 60_000), async (req, res) => {
-    if (isPaused(req)) { res.status(403).json({ error: "AI is paused — resume it in Settings to regenerate." }); return; }
+    if (refuseIfCapped(req, res)) return;
     if (!aiReady()) { res.status(503).json({ error: "AI isn't configured." }); return; }
     const t = (req.session.tasks || []).find((x) => x.id === String(req.params.id));
     if (!t) { res.status(404).json({ error: "Not found." }); return; }
@@ -780,8 +780,8 @@ export function registerTaskRoutes(app: express.Express): void {
   });
 
   app.post("/api/tasks/:id/chat", requireAuth, rateLimit(10, 60_000), dailyTurnCap(), oneTurnAtATime, async (req, res) => {
-    // "Pause Otto" stops AI task work, not the tutor: a tutor turn (primer) is only held back by the weekly allowance.
-    if (req.body?.primer === true ? isTutorBlocked(req) : isPaused(req)) { res.status(403).json({ error: "AI is paused — resume it in Settings to chat." }); return; }
+    // "Pause Otto" only stops automatic task generation: chatting about a task is the student's own action, held back only by the weekly allowance.
+    if (refuseIfCapped(req, res)) return;
     if (!aiReady()) { res.status(503).json({ error: "AI isn't configured." }); return; }
     
     const message = String(req.body?.message || "").trim().slice(0, 2000);
@@ -1020,7 +1020,7 @@ export function registerTaskRoutes(app: express.Express): void {
   // artifacts, no persisted history. Rate-limited higher than the main chat since a student can burn through
   // several hints per card while drilling a deck.
   app.post("/api/tasks/:id/study-help", requireAuth, rateLimit(40, 60_000), ah(async (req, res) => {
-    if (isPaused(req)) { res.status(403).json({ error: "AI is paused — resume it in Settings to chat." }); return; }
+    if (refuseIfCapped(req, res)) return;
     if (!aiReady()) { res.status(503).json({ error: "AI isn't configured." }); return; }
     const message = String(req.body?.message || "").trim().slice(0, 1000);
     if (!message) { res.status(400).json({ error: "Say something first." }); return; }
@@ -1055,7 +1055,7 @@ export function registerTaskRoutes(app: express.Express): void {
   // The client requests runs; the SERVER executes them (via the queue) — same queue the cron drains offline.
   // `manual: true` marks a deliberate user click, which is allowed to retry a terminally-failed task.
   app.post("/api/tasks/:id/run", requireAuth, rateLimit(40, 60_000), async (req, res) => {
-    if (isPaused(req)) { res.status(403).json({ error: "AI is paused — resume it in Settings to run tasks." }); return; }
+    if (refuseIfCapped(req, res)) return;
     // Hard reset ("Réexécuter depuis le début"): the actual wipe happens INSIDE processExecuteTask (jobs.ts),
     // on the same load→mutate→commit cycle as the run itself — doing it here first and committing separately
     // got silently undone by commit()'s cross-device merge (see jobs.ts's comment on this). Just pass the
@@ -1068,7 +1068,7 @@ export function registerTaskRoutes(app: express.Express): void {
   app.post("/api/tasks/:id/revise", requireAuth, rateLimit(20, 60_000), async (req, res) => {
     const note = String(req.body?.note || "").trim();
     if (!note) { res.status(400).json({ error: "note required" }); return; }
-    if (isPaused(req)) { res.status(403).json({ error: "AI is paused — resume it in Settings to revise tasks." }); return; }
+    if (refuseIfCapped(req, res)) return;
     if (req.session.user) void recordMetric(req.session.user, "task_revision_requested", 1);
     await runViaJob(req, res, "revise", { note });
   });
@@ -1144,7 +1144,7 @@ export function registerTaskRoutes(app: express.Express): void {
   // captured as the job's input (see tasks.runStep's `answer` handling) the moment it's queued. The open
   // tab's kick loop (client/App.tsx) drains queued/executing work within seconds; cron covers it offline.
   app.post("/api/tasks/:id/step/:index/run", requireAuth, rateLimit(40, 60_000), async (req, res) => {
-    if (isPaused(req)) { res.status(403).json({ error: "AI is paused — resume it in Settings to run steps." }); return; }
+    if (refuseIfCapped(req, res)) return;
     const id = String(req.params.id);
     const index = Number(req.params.index);
     const answer = typeof req.body?.answer === "string" ? req.body.answer.slice(0, 500) : undefined;
@@ -1329,7 +1329,7 @@ export function registerTaskRoutes(app: express.Express): void {
   // Break ONE step down into its own small checklist ("Détailler cette étape") — on demand, not automatic.
   // Costs one AI call, so it's gated the same as any other interactive AI action (paused/budget).
   app.post("/api/tasks/:id/step/:index/expand", requireAuth, rateLimit(20, 60_000), async (req, res) => {
-    if (isPaused(req)) { res.status(403).json({ error: "AI is paused — resume it in Settings to use this." }); return; }
+    if (refuseIfCapped(req, res)) return;
     if (!aiReady()) { res.status(503).json({ error: "AI isn't set up on this server yet." }); return; }
     const id = String(req.params.id);
     const index = Number(req.params.index);
@@ -1382,7 +1382,7 @@ export function registerTaskRoutes(app: express.Express): void {
   // of the student having to look it up themselves — a read-only web search + synthesis, no permissioned
   // tools needed, so it runs inline here rather than through the job queue.
   app.post("/api/tasks/:id/step/:index/substep/:subIndex/run", requireAuth, rateLimit(20, 60_000), async (req, res) => {
-    if (isPaused(req)) { res.status(403).json({ error: "AI is paused — resume it in Settings to use this." }); return; }
+    if (refuseIfCapped(req, res)) return;
     if (!aiReady()) { res.status(503).json({ error: "AI isn't set up on this server yet." }); return; }
     const id = String(req.params.id);
     const index = Number(req.params.index);

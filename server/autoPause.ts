@@ -17,3 +17,12 @@ export function shouldAutoPause(tasks: WebTask[] | undefined, profile: Profile |
   const since = Math.max(lastDone || firstOpen, stamp(profile.autoResumedAt));
   return now - since > AUTO_PAUSE_DAYS * DAY;
 }
+
+/** "Pause Otto" only stops Otto acting on its OWN: the daily sweep that generates tasks, the auto-refine/auto-run it does, and the
+ *  follow-ups a run spins off. A job the student started themselves (Run now, Revise, Run this step, the manual sweep, adding a task or
+ *  a document) always runs, and so does everything that is not task generation (journal, flashcards, summaries, the tutor, themes, the
+ *  daily upkeep). Pure: true when a PAUSED account's job must be skipped. */
+export function pausedBlocksJob(profile: { paused?: boolean } | undefined, input: unknown): boolean {
+  if (!profile?.paused) return false;
+  return !(input && typeof input === "object" && (input as { userInitiated?: unknown }).userInitiated === true);
+}
